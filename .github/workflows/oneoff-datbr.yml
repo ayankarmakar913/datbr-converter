@@ -1,0 +1,108 @@
+name: One-Off Convert to dat.br
+
+on:
+  workflow_dispatch:
+    inputs:
+      gofile_url:
+        description: 'Gofile URL to convert'
+        required: true
+        default: 'https://gofile.io/d/eSqTv58s'
+
+jobs:
+  convert:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Install tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y android-sdk-libsparse-utils brotli zip unzip p7zip-full file python3-requests
+          git clone --depth=1 https://github.com/ltsdw/gofile-downloader.git /tmp/gofile-dl
+          git clone --depth=1 https://github.com/xpirt/img2sdat.git /tmp/img2sdat
+
+      - name: Download from Gofile
+        env:
+          GF_URL: ${{ inputs.gofile_url }}
+        run: |
+          mkdir -p /tmp/work/dl /tmp/work/extracted /tmp/work/out/META-INF/com/google/android
+          cd /tmp/work/dl
+          python3 /tmp/gofile-dl/gofile-downloader.py "$GF_URL"
+          ls -lh /tmp/work/dl
+
+      - name: Extract and locate images
+        run: |
+          cd /tmp/work/dl
+          DL_FILE=$(find . -maxdepth 2 -type f | head -n 1)
+          echo "Downloaded: $DL_FILE"
+          case "$DL_FILE" in
+            *.zip) unzip -q "$DL_FILE" -d /tmp/work/extracted ;;
+            *.7z)  7z x "$DL_FILE" -o/tmp/work/extracted >/dev/null ;;
+            *.tar.gz|*.tgz) tar -xzf "$DL_FILE" -C /tmp/work/extracted ;;
+            *.img) cp "$DL_FILE" /tmp/work/extracted/system.img ;;
+            *) echo "Unknown archive format: $DL_FILE"; exit 1 ;;
+          esac
+          rm -rf /tmp/work/dl
+          find /tmp/work/extracted -maxdepth 3 -ls
+
+      - name: Convert system.img to .new.dat.br
+        run: |
+          SYS_IMG=$(find /tmp/work/extracted -name "system.img" | head -n 1)
+          [ -n "$SYS_IMG" ] || { echo "system.img not found!"; exit 1; }
+
+          if file "$SYS_IMG" | grep -qi "sparse"; then
+            SPARSE_IMG="$SYS_IMG"
+          else
+            img2simg "$SYS_IMG" /tmp/work/system_sparse.img
+            rm -f "$SYS_IMG"
+            SPARSE_IMG="/tmp/work/system_sparse.img"
+          fi
+
+          python3 /tmp/img2sdat/img2sdat.py "$SPARSE_IMG" -v 4 -p system -o /tmp/work/out
+          rm -f "$SPARSE_IMG"
+          brotli -q 6 -j /tmp/work/out/system.new.dat
+          ls -lh /tmp/work/out
+
+      - name: Build updater-script and pack ZIP
+        run: |
+          # Reuse update-binary if the source archive already had one
+          UB=$(find /tmp/work/extracted -name "update-binary" | head -n 1 || true)
+          if [ -n "$UB" ]; then
+            cp "$UB" /tmp/work/out/META-INF/com/google/android/update-binary
+          else
+            echo "NOTE: No update-binary found in archive — add your onclite update-binary before flashing."
+          fi
+
+          cat << 'EOF' > /tmp/work/out/META-INF/com/google/android/updater-script
+          ui_print("******************************************");
+          ui_print("  OxygenOS 16 Port for Redmi Y3 (onclite) ");
+          ui_print("******************************************");
+          ui_print("Flashing system partition...");
+          block_image_update("/dev/block/bootdevice/by-name/system", package_extract_file("system.transfer.list"), "system.new.dat.br", "system.patch.dat") || abort("E1001: Failed to update system image.");
+          EOF
+
+          # Include boot/dtbo/vbmeta if present in the archive
+          for part in boot dtbo vbmeta; do
+            IMG=$(find /tmp/work/extracted -name "${part}.img" | head -n 1 || true)
+            if [ -n "$IMG" ]; then
+              cp "$IMG" "/tmp/work/out/${part}.img"
+              echo "package_extract_file(\"${part}.img\", \"/dev/block/bootdevice/by-name/${part}\");" >> /tmp/work/out/META-INF/com/google/android/updater-script
+            fi
+          done
+          echo 'ui_print("Done!");' >> /tmp/work/out/META-INF/com/google/android/updater-script
+
+          cd /tmp/work/out
+          zip -r0 /tmp/work/OxygenOS16_onclite_datbr.zip .
+          ls -lh /tmp/work/OxygenOS16_onclite_datbr.zip
+
+      - name: Upload compressed ZIP to Gofile
+        run: |
+          RESP=$(curl -sS -F "file=@/tmp/work/OxygenOS16_onclite_datbr.zip" https://upload.gofile.io/uploadfile)
+          echo "Gofile response: $RESP"
+          echo "$RESP" | grep -o '"downloadPage":"[^"]*"' || true
+
+      - name: Upload as GitHub Artifact (backup)
+        uses: actions/upload-artifact@v4
+        with:
+          name: OxygenOS16_onclite_datbr
+          path: /tmp/work/OxygenOS16_onclite_datbr.zip
+          retention-days: 3
+          compression-level: 0
