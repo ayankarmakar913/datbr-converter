@@ -12,10 +12,16 @@ jobs:
   convert:
     runs-on: ubuntu-latest
     steps:
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
       - name: Install tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y android-sdk-libsparse-utils brotli zip unzip p7zip-full file python3-requests
+          sudo apt-get install -y android-sdk-libsparse-utils brotli zip unzip p7zip-full file
+          pip install requests
           git clone --depth=1 https://github.com/ltsdw/gofile-downloader.git /tmp/gofile-dl
           git clone --depth=1 https://github.com/xpirt/img2sdat.git /tmp/img2sdat
 
@@ -74,35 +80,32 @@ jobs:
           fi
 
           SCRIPT="/tmp/work/out/META-INF/com/google/android/updater-script"
-          cat << 'EOF' > "$SCRIPT"
-          ui_print("******************************************");
-          ui_print("  OxygenOS 16 Port for Redmi Y3 (onclite) ");
-          ui_print("******************************************");
-          EOF
+          printf '%s\n' \
+            'ui_print("******************************************");' \
+            'ui_print("  OxygenOS 16 Port for Redmi Y3 (onclite) ");' \
+            'ui_print("******************************************");' > "$SCRIPT"
 
           if [ -f /tmp/work/out/system.new.dat.br ]; then
-            cat << 'EOF' >> "$SCRIPT"
-          ui_print("Flashing system...");
-          block_image_update("/dev/block/bootdevice/by-name/system", package_extract_file("system.transfer.list"), "system.new.dat.br", "system.patch.dat") || abort("E1001: Failed to update system image.");
-          EOF
+            printf '%s\n' \
+              'ui_print("Flashing system...");' \
+              'block_image_update("/dev/block/bootdevice/by-name/system", package_extract_file("system.transfer.list"), "system.new.dat.br", "system.patch.dat") || abort("E1001: Failed to update system image.");' >> "$SCRIPT"
           fi
 
           if [ -f /tmp/work/out/vendor.new.dat.br ]; then
-            cat << 'EOF' >> "$SCRIPT"
-          ui_print("Flashing vendor...");
-          block_image_update("/dev/block/bootdevice/by-name/vendor", package_extract_file("vendor.transfer.list"), "vendor.new.dat.br", "vendor.patch.dat") || abort("E2001: Failed to update vendor image.");
-          EOF
+            printf '%s\n' \
+              'ui_print("Flashing vendor...");' \
+              'block_image_update("/dev/block/bootdevice/by-name/vendor", package_extract_file("vendor.transfer.list"), "vendor.new.dat.br", "vendor.patch.dat") || abort("E2001: Failed to update vendor image.");' >> "$SCRIPT"
           fi
 
           for part in boot dtbo vbmeta; do
             IMG=$(find /tmp/work/extracted -name "${part}.img" | head -n 1 || true)
             if [ -n "$IMG" ]; then
               cp "$IMG" "/tmp/work/out/${part}.img"
-              echo "ui_print(\"Flashing ${part}...\");" >> "$SCRIPT"
-              echo "package_extract_file(\"${part}.img\", \"/dev/block/bootdevice/by-name/${part}\");" >> "$SCRIPT"
+              printf 'ui_print("Flashing %s...");\n' "$part" >> "$SCRIPT"
+              printf 'package_extract_file("%s.img", "/dev/block/bootdevice/by-name/%s");\n' "$part" "$part" >> "$SCRIPT"
             fi
           done
-          echo 'ui_print("Done!");' >> "$SCRIPT"
+          printf 'ui_print("Done!");\n' >> "$SCRIPT"
 
           cd /tmp/work/out
           zip -r0 /tmp/work/OxygenOS16_onclite_datbr.zip .
