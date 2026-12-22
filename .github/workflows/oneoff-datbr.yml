@@ -1,4 +1,4 @@
-name: One-Off Convert to dat.br
+name: One-Off All-in-One dat.br
 
 on:
   workflow_dispatch:
@@ -28,7 +28,7 @@ jobs:
           python3 /tmp/gofile-dl/gofile-downloader.py "$GF_URL"
           ls -lh /tmp/work/dl
 
-      - name: Extract and locate images
+      - name: Extract archive
         run: |
           cd /tmp/work/dl
           DL_FILE=$(find . -maxdepth 2 -type f | head -n 1)
@@ -37,33 +37,35 @@ jobs:
             *.zip) unzip -q "$DL_FILE" -d /tmp/work/extracted ;;
             *.7z)  7z x "$DL_FILE" -o/tmp/work/extracted >/dev/null ;;
             *.tar.gz|*.tgz) tar -xzf "$DL_FILE" -C /tmp/work/extracted ;;
-            *.img) cp "$DL_FILE" /tmp/work/extracted/system.img ;;
             *) echo "Unknown archive format: $DL_FILE"; exit 1 ;;
           esac
           rm -rf /tmp/work/dl
           find /tmp/work/extracted -maxdepth 3 -ls
 
-      - name: Convert system.img to .new.dat.br
+      - name: Convert system.img and vendor.img to .new.dat.br
         run: |
-          SYS_IMG=$(find /tmp/work/extracted -name "system.img" | head -n 1)
-          [ -n "$SYS_IMG" ] || { echo "system.img not found!"; exit 1; }
-
-          if file "$SYS_IMG" | grep -qi "sparse"; then
-            SPARSE_IMG="$SYS_IMG"
-          else
-            img2simg "$SYS_IMG" /tmp/work/system_sparse.img
-            rm -f "$SYS_IMG"
-            SPARSE_IMG="/tmp/work/system_sparse.img"
-          fi
-
-          python3 /tmp/img2sdat/img2sdat.py "$SPARSE_IMG" -v 4 -p system -o /tmp/work/out
-          rm -f "$SPARSE_IMG"
-          brotli -q 6 -j /tmp/work/out/system.new.dat
+          for part in system vendor; do
+            IMG=$(find /tmp/work/extracted -name "${part}.img" | head -n 1 || true)
+            if [ -n "$IMG" ]; then
+              echo "Converting ${part}.img..."
+              if file "$IMG" | grep -qi "sparse"; then
+                SPARSE_IMG="$IMG"
+              else
+                img2simg "$IMG" "/tmp/work/${part}_sparse.img"
+                rm -f "$IMG"
+                SPARSE_IMG="/tmp/work/${part}_sparse.img"
+              fi
+              python3 /tmp/img2sdat/img2sdat.py "$SPARSE_IMG" -v 4 -p "$part" -o /tmp/work/out
+              rm -f "$SPARSE_IMG"
+              brotli -q 6 -j "/tmp/work/out/${part}.new.dat"
+            else
+              echo "WARNING: ${part}.img not found!"
+            fi
+          done
           ls -lh /tmp/work/out
 
-      - name: Build updater-script and pack ZIP
+      - name: Build updater-script and pack all-in-one ZIP
         run: |
-          # Reuse update-binary if the source archive already had one
           UB=$(find /tmp/work/extracted -name "update-binary" | head -n 1 || true)
           if [ -n "$UB" ]; then
             cp "$UB" /tmp/work/out/META-INF/com/google/android/update-binary
@@ -71,23 +73,36 @@ jobs:
             echo "NOTE: No update-binary found in archive — add your onclite update-binary before flashing."
           fi
 
-          cat << 'EOF' > /tmp/work/out/META-INF/com/google/android/updater-script
+          SCRIPT="/tmp/work/out/META-INF/com/google/android/updater-script"
+          cat << 'EOF' > "$SCRIPT"
           ui_print("******************************************");
           ui_print("  OxygenOS 16 Port for Redmi Y3 (onclite) ");
           ui_print("******************************************");
-          ui_print("Flashing system partition...");
-          block_image_update("/dev/block/bootdevice/by-name/system", package_extract_file("system.transfer.list"), "system.new.dat.br", "system.patch.dat") || abort("E1001: Failed to update system image.");
           EOF
 
-          # Include boot/dtbo/vbmeta if present in the archive
+          if [ -f /tmp/work/out/system.new.dat.br ]; then
+            cat << 'EOF' >> "$SCRIPT"
+          ui_print("Flashing system...");
+          block_image_update("/dev/block/bootdevice/by-name/system", package_extract_file("system.transfer.list"), "system.new.dat.br", "system.patch.dat") || abort("E1001: Failed to update system image.");
+          EOF
+          fi
+
+          if [ -f /tmp/work/out/vendor.new.dat.br ]; then
+            cat << 'EOF' >> "$SCRIPT"
+          ui_print("Flashing vendor...");
+          block_image_update("/dev/block/bootdevice/by-name/vendor", package_extract_file("vendor.transfer.list"), "vendor.new.dat.br", "vendor.patch.dat") || abort("E2001: Failed to update vendor image.");
+          EOF
+          fi
+
           for part in boot dtbo vbmeta; do
             IMG=$(find /tmp/work/extracted -name "${part}.img" | head -n 1 || true)
             if [ -n "$IMG" ]; then
               cp "$IMG" "/tmp/work/out/${part}.img"
-              echo "package_extract_file(\"${part}.img\", \"/dev/block/bootdevice/by-name/${part}\");" >> /tmp/work/out/META-INF/com/google/android/updater-script
+              echo "ui_print(\"Flashing ${part}...\");" >> "$SCRIPT"
+              echo "package_extract_file(\"${part}.img\", \"/dev/block/bootdevice/by-name/${part}\");" >> "$SCRIPT"
             fi
           done
-          echo 'ui_print("Done!");' >> /tmp/work/out/META-INF/com/google/android/updater-script
+          echo 'ui_print("Done!");' >> "$SCRIPT"
 
           cd /tmp/work/out
           zip -r0 /tmp/work/OxygenOS16_onclite_datbr.zip .
