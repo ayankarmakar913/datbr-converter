@@ -4,14 +4,17 @@ on:
   workflow_dispatch:
     inputs:
       gofile_url:
-        description: 'Gofile URL to convert'
+        description: 'ROM archive URL to convert (Gofile URL)'
         required: true
-        default: 'https://gofile.io/d/eSqTv58s'
+        type: string
 
 jobs:
   convert:
     runs-on: ubuntu-latest
     steps:
+      - name: Checkout repo
+        uses: actions/checkout@v4
+
       - name: Set up Python 3.11
         uses: actions/setup-python@v5
         with:
@@ -20,7 +23,7 @@ jobs:
       - name: Install tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y android-sdk-libsparse-utils brotli zip unzip p7zip-full file
+          sudo apt-get install -y android-sdk-libsparse-utils brotli zip unzip p7zip-full file jq
           pip install requests
           git clone --depth=1 https://github.com/ltsdw/gofile-downloader.git /tmp/gofile-dl
           git clone --depth=1 https://github.com/xpirt/img2sdat.git /tmp/img2sdat
@@ -72,11 +75,26 @@ jobs:
 
       - name: Build updater-script and pack all-in-one ZIP
         run: |
-          UB=$(find /tmp/work/extracted -name "update-binary" | head -n 1 || true)
-          if [ -n "$UB" ]; then
-            cp "$UB" /tmp/work/out/META-INF/com/google/android/update-binary
+          # Prefer update-binary stored in repo root/folder if present, else fall back to archive
+          UB=""
+          if [ -f "$GITHUB_WORKSPACE/update-binary" ]; then
+            UB="$GITHUB_WORKSPACE/update-binary"
+          elif [ -f "$GITHUB_WORKSPACE/META-INF/com/google/android/update-binary" ]; then
+            UB="$GITHUB_WORKSPACE/META-INF/com/google/android/update-binary"
           else
-            echo "NOTE: No update-binary found in archive — add your onclite update-binary before flashing."
+            UB=$(find /tmp/work/extracted -name "update-binary" | head -n 1 || true)
+          fi
+
+          if [ -n "$UB" ]; then
+            UB_SIZE=$(stat -c%s "$UB")
+            echo "Found update-binary: $UB (${UB_SIZE} bytes)"
+            if [ "$UB_SIZE" -lt 1048576 ]; then
+              echo "::warning::update-binary is only ${UB_SIZE} bytes (<1 MB). Edify block_image_update() requires the ~3 MB compiled update-binary."
+            fi
+            cp "$UB" /tmp/work/out/META-INF/com/google/android/update-binary
+            chmod 0755 /tmp/work/out/META-INF/com/google/android/update-binary
+          else
+            echo "::warning::No update-binary found in repo or archive — add your ~3 MB onclite Edify update-binary before flashing."
           fi
 
           SCRIPT="/tmp/work/out/META-INF/com/google/android/updater-script"
@@ -111,16 +129,39 @@ jobs:
           zip -r0 /tmp/work/OxygenOS16_onclite_datbr.zip .
           ls -lh /tmp/work/OxygenOS16_onclite_datbr.zip
 
-      - name: Upload compressed ZIP to Gofile
+      - name: Upload ZIP to Gofile / Pixeldrain and print download URL
+        env:
+          PIXELDRAIN_API_KEY: ${{ secrets.PIXELDRAIN_API_KEY }}
         run: |
-          RESP=$(curl -sS -F "file=@/tmp/work/OxygenOS16_onclite_datbr.zip" https://upload.gofile.io/uploadfile)
-          echo "Gofile response: $RESP"
-          echo "$RESP" | grep -o '"downloadPage":"[^"]*"' || true
+          ZIP="/tmp/work/OxygenOS16_onclite_datbr.zip"
+          DL_URL=""
 
-      - name: Upload as GitHub Artifact (backup)
-        uses: actions/upload-artifact@v4
-        with:
-          name: OxygenOS16_onclite_datbr
-          path: /tmp/work/OxygenOS16_onclite_datbr.zip
-          retention-days: 3
-          compression-level: 0
+          echo "Uploading to Gofile..."
+          RESP=$(curl -sS -F "file=@${ZIP}" https://upload.gofile.io/uploadfile || true)
+          echo "Gofile response: $RESP"
+          DL_URL=$(echo "$RESP" | jq -r '.data.downloadPage // empty' 2>/dev/null || true)
+
+          if [ -z "$DL_URL" ] && [ -n "$PIXELDRAIN_API_KEY" ]; then
+            echo "Gofile upload failed; falling back to Pixeldrain..."
+            PD_RESP=$(curl -sS -u ":${PIXELDRAIN_API_KEY}" -T "$ZIP" https://pixeldrain.com/api/file/OxygenOS16_onclite_datbr.zip || true)
+            echo "Pixeldrain response: $PD_RESP"
+            PD_ID=$(echo "$PD_RESP" | jq -r '.id // empty' 2>/dev/null || true)
+            if [ -n "$PD_ID" ]; then
+              DL_URL="https://pixeldrain.com/u/${PD_ID}"
+            fi
+          fi
+
+          if [ -n "$DL_URL" ]; then
+            echo ""
+            echo "=========================================="
+            echo "DOWNLOAD URL: ${DL_URL}"
+            echo "=========================================="
+            {
+              echo "### Download Link"
+              echo ""
+              echo "- **ZIP:** [${DL_URL}](${DL_URL})"
+            } >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "::error::Failed to upload ZIP to Gofile (and no Pixeldrain fallback succeeded)."
+            exit 1
+          fi
