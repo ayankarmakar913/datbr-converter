@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       gofile_url:
-        description: 'ROM archive URL to convert (Gofile URL)'
+        description: 'ROM archive URL to convert'
         required: true
         type: string
 
