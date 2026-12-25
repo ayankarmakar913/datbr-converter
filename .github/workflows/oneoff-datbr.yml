@@ -3,7 +3,7 @@ name: One-Off All-in-One dat.br
 on:
   workflow_dispatch:
     inputs:
-      gofile_url:
+      rom_url:
         description: 'ROM archive URL to convert'
         required: true
         type: string
@@ -30,7 +30,7 @@ jobs:
 
       - name: Download from Gofile
         env:
-          GF_URL: ${{ inputs.gofile_url }}
+          GF_URL: ${{ inputs.rom_url }}
         run: |
           mkdir -p /tmp/work/dl /tmp/work/extracted /tmp/work/out/META-INF/com/google/android
           cd /tmp/work/dl
